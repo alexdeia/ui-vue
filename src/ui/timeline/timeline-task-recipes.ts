@@ -13,6 +13,7 @@ import { hitTestTimelineRecipeBlocks } from './timeline-recipe-drawing'
 import { timelineRecipeElementAsset } from './timeline-recipe-element'
 import { timelineRecipeIconAsset } from './timeline-recipe-icon'
 import { timelineRecipeTextAsset, timelineRecipeTextBaseline } from './timeline-recipe-text'
+import { createTaskExpressionReader } from './timeline-task-expression'
 
 type ChartOptions = NonNullable<TimelineChartMountConfig['options']>
 type ChartData = NonNullable<TimelineChartMountConfig['data']>
@@ -532,7 +533,17 @@ export function createTimelineRecipeProfiles(
     while (Object.hasOwn(profiles, id) || Object.hasOwn(base.visualProfiles?.backgroundProfiles ?? {}, id)) {
       id += ':local'
     }
+    const readers = new Map<string, ReturnType<typeof createTaskExpressionReader>>()
+    for (const [key, value] of Object.entries(node.props)) {
+      if (key.startsWith(TIMELINE_RECIPE_EXPRESSION_PREFIX) && value?.kind === 'expression') {
+        readers.set(key.slice(TIMELINE_RECIPE_EXPRESSION_PREFIX.length), createTaskExpressionReader(value, contextForTask))
+      }
+    }
     const evaluate = (source: string, task: TimelineTaskInput, timeline?: object) => {
+      const reader = readers.get(source)
+      if (reader && !timeline) {
+        return current().context ? reader(task) : undefined
+      }
       const value = node.props[`${TIMELINE_RECIPE_EXPRESSION_PREFIX}${source}`]
       if (value?.kind === 'literal') {
         return value.value
@@ -591,7 +602,7 @@ export function createTimelineRecipeProfiles(
     profiles[id] = { recipe, selectionHighlight, variants }
     const kind = node.props.kind?.kind === 'literal' ? node.props.kind.value : undefined
     const target = node.props.target?.kind === 'literal' ? node.props.target.value : undefined
-    return [{ id, kind, when: node.props.when, target: isTimelineRecipeTarget(target) ? target : undefined }]
+    return [{ id, kind, when: node.props.when, matches: node.props.when && createTaskExpressionReader(node.props.when, contextForTask), target: isTimelineRecipeTarget(target) ? target : undefined }]
   })
   if (!entries.length && !replacements.length) {
     return undefined
@@ -608,10 +619,9 @@ export function createTimelineRecipeProfiles(
       if (entry.kind && entry.kind !== task.kind) {
         continue
       }
-      if (entry.when) {
+      if (entry.matches) {
         try {
-          const recipeContext = contextForTask(task)
-          if (!recipeContext || !evaluateSFCValue(entry.when, recipeContext)) {
+          if (!current().context || !entry.matches(task)) {
             continue
           }
         }

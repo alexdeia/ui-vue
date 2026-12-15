@@ -15,8 +15,8 @@ importers:
         specifier: 1.2.2-dev.274
         version: 1.2.2-dev.274
       '@nova-lab/timeline':
-        specifier: 2.2.1-dev.64
-        version: 2.2.1-dev.64
+        specifier: 2.2.2-dev.65
+        version: 2.2.2-dev.65
       '@tanstack/vue-table':
         specifier: ^8.21.3
         version: 8.21.3(vue@3.5.38(typescript@6.0.3))
@@ -828,8 +828,8 @@ packages:
       '@typedworks/token':
         optional: true
 
-  '@nova-lab/timeline@2.2.1-dev.64':
-    resolution: {integrity: sha512-bQN8W/nNsXZ8pxJqYrq8MRlBZV/YPfAYpthdZbBS4E81C8v2+PeNUr0pAM3g3PUBXTwS3X+7B1nxT7jBXyilgA==}
+  '@nova-lab/timeline@2.2.2-dev.65':
+    resolution: {integrity: sha512-55fSbLRRtMbOuFs7l4N72OxQ7vm/XB1bl/VUD1gNccH6CaFWY7qk81oizuLyzIyipt68i/QODNT0BizTFYy6JQ==}
 
   '@ota-meshi/ast-token-store@0.3.0':
     resolution: {integrity: sha512-XRO0zi2NIUKq2lUk3T1ecFSld1fMWRKE6naRFGkgkdeosx7IslyUKNv5Dcb5PJTja9tHJoFu0v/7yEpAkrkrTg==}
@@ -4242,7 +4242,7 @@ snapshots:
       gl-matrix: 3.4.4
       rbush: 4.0.1
 
-  '@nova-lab/timeline@2.2.1-dev.64':
+  '@nova-lab/timeline@2.2.2-dev.65':
     dependencies:
       '@endge/utils': 1.0.0-dev.9
       '@nova-lab/core': 1.2.2-dev.274

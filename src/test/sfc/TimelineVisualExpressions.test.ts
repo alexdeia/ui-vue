@@ -2,8 +2,9 @@ import type { RComponentSFC_IR_ElementNode, TimelineGroupAppearance, TimelineMar
 import type { TimelineGroupInput, TimelineTaskInput, TimelineTaskRecipe, TimelineTaskRecipePrepareContext, TimelineTooltipHoverContext, TimelineTooltipSpec } from '@nova-lab/timeline'
 import { applyTimelineRecipeStyle, compileComponentSFC, createTimelineTooltipDefinition, readTimelineMarkerSettings, readTimelineTooltipSettings, resolveTimelineRecipeStyle } from '@endge/core'
 import { NovaAssets } from '@nova-lab/core'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createSFCVueRenderContext } from '@/ui/render/sfc/SFCRender_Context'
+import * as evaluator from '@/ui/render/sfc/SFCRender_Evaluator'
 import { withTimelineExpressionContext } from '@/ui/timeline/timeline-expression-context'
 import { compileTimelineGroupAppearance } from '@/ui/timeline/timeline-group-appearance'
 import { compileTimelineMarkerExpressions, resolveTimelineMarkerSettings } from '@/ui/timeline/timeline-markers'
@@ -120,6 +121,75 @@ function tooltipBackground(spec: TimelineTooltipSpec | null | undefined) {
 }
 
 describe('timeline contextual visual fields at runtime', () => {
+  it('reuses task-only expressions across geometry changes and rechecks edits in place', () => {
+    const node = compileTimelinePresetRecipe({
+      id: 'load',
+      recipe: {
+        layout: {
+          id: 'body',
+          type: 'rect',
+          fill: '#eeeeee',
+          appearance: {
+            rules: [
+              { when: '$task.delay > 0', values: { fill: '#ff0000' } },
+              { when: '$task.delay === 0', values: { fill: '#00ff00' } },
+            ],
+          },
+        },
+        variants: [{ id: 'wide', name: 'Wide', minWidthPx: 120, when: '$task.highlight', recipe: makeLabel() }],
+      },
+    }, ['defaultOpacity', 'prefix'], [])
+    const context = createSFCVueRenderContext({ defaultOpacity: 50, prefix: 'F' })
+    const profiles = createTimelineRecipeProfiles({}, {}, [node], () => ({ data: { groups: [group] }, context }), NovaAssets, 'cache')!
+    const profile = profiles.taskProfiles.profiles['endge:recipe:load']!
+    const task = { ...wideTask, highlight: false }
+    const read = vi.spyOn(evaluator, 'evaluateSFCValue')
+    try {
+      const render = (width: number) => {
+        const variant = profile.variants![0]!
+        const recipe = width >= variant.minTaskWidthPx! && variant.when!(task) ? variant.recipe! : profile.recipe!
+        const ctx = recipeContext(recipe, task, width)
+        const rect = recipe.rects![0]!
+        return [rect.width, rect.color].map(value => typeof value === 'function' ? value(ctx) : value)
+      }
+      expect(render(125)).toEqual([125, '#ff0000'])
+      expect(read).toHaveBeenCalledTimes(3)
+      read.mockClear()
+      expect(render(160)).toEqual([160, '#ff0000'])
+      expect(read).not.toHaveBeenCalled()
+      task.delay = 0
+      expect(render(160)).toEqual([160, '#00ff00'])
+      expect(read).toHaveBeenCalledTimes(2)
+      task.highlight = true
+      expect(render(160)).toEqual([160, '#facc15'])
+      expect(render(90)).toEqual([90, '#00ff00'])
+    }
+    finally {
+      read.mockRestore()
+    }
+  })
+
+  it('respects short-circuit evaluation and live task getters in profile conditions', () => {
+    const node = compileTimelinePresetRecipe({
+      id: 'load',
+      when: '$task.highlight && $task.delay > 0',
+      recipe: { layout: { id: 'body', type: 'rect', fill: '#eeeeee' } },
+    }, [], [])
+    const context = createSFCVueRenderContext({})
+    const { select } = createTimelineRecipeProfiles({}, {}, [node], () => ({ data: {}, context }), NovaAssets, 'live')!
+    if (typeof select !== 'function') {
+      throw new TypeError('Expected a compiled profile selector')
+    }
+    const delay = vi.fn().mockReturnValueOnce(20).mockReturnValueOnce(0)
+    const task = Object.defineProperty({ ...wideTask, highlight: false }, 'delay', { get: delay })
+    expect(select(task)).toBe('default')
+    expect(delay).not.toHaveBeenCalled()
+    task.highlight = true
+    expect(select(task)).toBe('endge:recipe:load')
+    expect(select(task)).toBe('default')
+    expect(delay).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     ['task', {}],
     ['summary', { showWhenGroup: 'collapsed' }],
