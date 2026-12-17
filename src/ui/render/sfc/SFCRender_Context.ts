@@ -19,7 +19,7 @@ export function createSFCVueRenderContext(
   variant = 'default',
   tooltipManager: EndgeVueTooltipManager | null = null,
   portBindings: readonly ComponentSFCRequiredPortBinding[] = [],
-  inheritedContext?: Partial<Pick<SFCVueRenderContext, 'context' | 'translate' | 'runtimeScopeIds'>>,
+  inheritedContext?: Partial<Pick<SFCVueRenderContext, 'context' | 'translate' | 'runtimeScopeIds' | 'artifactCache'>>,
 ): SFCVueRenderContext {
   const runtimeScopeIds = inheritedContext?.runtimeScopeIds ?? resolveRuntimeScopeIds(host)
   const styleArtifacts = inheritedStyleArtifacts
@@ -55,6 +55,7 @@ export function createSFCVueRenderContext(
     inspectionParentId: null,
     metadata: metadata ?? host?.getArtifact()?.metadata ?? null,
     tooltipManager,
+    artifactCache: inheritedContext?.artifactCache ?? new WeakMap(),
   }
   context.locals = evaluatePortLocals(ir, context)
   return context
@@ -103,6 +104,7 @@ export function extendSFCVueRenderContext(
     inspectionParentId: context.inspectionParentId,
     metadata: context.metadata,
     tooltipManager: context.tooltipManager,
+    artifactCache: context.artifactCache,
   }
 }
 

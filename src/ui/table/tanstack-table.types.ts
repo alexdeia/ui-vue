@@ -64,6 +64,7 @@ export interface EndgeTanStackTableProps extends TableViewportOptions {
   styleContract: SFCTableStyleContract
   rowKey: string
   sortMode: ComponentSFCTableSortMode
+  manualSorting?: boolean
   pinMode: ComponentSFCTableColumnPinMode
   columnMenu: ComponentSFCTableColumnMenuDescriptor
   rowMenu?: ComponentSFCTableRowMenuDescriptor

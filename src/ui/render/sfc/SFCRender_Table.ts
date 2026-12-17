@@ -98,6 +98,7 @@ export const SFCRender_Table: SFCVueRenderFunction = SFCRender_Base((input) => {
       styleContract,
       rowKey,
       sortMode: normalizeComponentSFCTableSortMode(input.props['sort-mode'] ?? input.props.sortMode ?? sortDescriptor.mode),
+      manualSorting: (input.props['manual-sorting'] ?? input.props.manualSorting) === true,
       pinMode,
       columnMenu: columnMenuDescriptor,
       rowMenu: rowMenuDescriptor,
@@ -275,7 +276,9 @@ export function normalizeSFCTableRows(value: unknown): Record<string, unknown>[]
   if (!Array.isArray(value)) {
     return []
   }
-  return value.map((row, index) => isPlainObject(row) ? row : { id: index, value: row })
+  return value.every(isPlainObject)
+    ? value
+    : value.map((row, index) => isPlainObject(row) ? row : { id: index, value: row })
 }
 
 // Сохраняется как публичный helper для совместимости с прежней реализацией Table.
@@ -299,36 +302,7 @@ export function filterVisibleTableColumns<T extends { key: string }>(
   return columns.filter(column => visibility[column.key] !== false)
 }
 
-// Применяет immutable snapshots строк без привязки к конкретному table engine.
-export function applyRowSnapshots(
-  rows: Record<string, unknown>[],
-  patches: Array<{ itemIndex: number | null, itemKey: unknown, itemSnapshot: unknown }>,
-  rowKey: string,
-): Record<string, unknown>[] {
-  const result = [...rows]
-  for (const patch of patches) {
-    const targetIndex = patch.itemKey == null
-      ? patch.itemIndex
-      : result.findIndex(row => Object.is(readSFCObjectPath(rowKey, row), patch.itemKey))
-    if (!isPlainObject(patch.itemSnapshot)) {
-      if (targetIndex != null && targetIndex >= 0) {
-        result.splice(targetIndex, 1)
-      }
-      continue
-    }
-
-    const normalized = { ...patch.itemSnapshot }
-    if (targetIndex != null && targetIndex >= 0) {
-      result[targetIndex] = normalized
-      continue
-    }
-    const insertionIndex = patch.itemIndex == null
-      ? result.length
-      : Math.max(0, Math.min(patch.itemIndex, result.length))
-    result.splice(insertionIndex, 0, normalized)
-  }
-  return result
-}
+export { applyRowSnapshots } from '@/ui/table/tanstack-table-rows'
 
 function resolveLexicalRowKey(value: unknown, fallback: string): unknown {
   return String(value ?? '').trim() ? value : fallback

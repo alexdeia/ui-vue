@@ -76,7 +76,9 @@ import {
   SFC_TABLE_ROW_CLASS_FIELD,
 } from '@/ui/render/sfc/SFCRender_TableStyle'
 import { resolveTanStackTableFallback } from './tanstack-table-i18n'
+import { applyRowSnapshots } from './tanstack-table-rows'
 import { TanStackTableRuntimeContextKey } from './tanstack-table-runtime-context'
+import { compareTableRows } from './tanstack-table-sort'
 import TanStackTableColumnManager from './TanStackTableColumnManager.vue'
 
 defineOptions({ name: 'EndgeTanStackSfcDataTable' })
@@ -95,13 +97,24 @@ const props = withDefaults(defineProps<EndgeTanStackTableProps>(), {
   pageSize: 25,
   pageSizes: () => [25, 50, 100],
   lazy: false,
+  manualSorting: false,
   selectionMode: 'none',
   selectionTrigger: 'auto',
   cellSelectionMode: 'none',
   rowMenu: () => ({ mode: 'none', menu: null, diagnostics: [] }),
 })
 const SELECTION_COLUMN_ID = '__endge_selection__'
-const tableColumns = computed<EndgeTanStackTableColumn[]>(() => Array.isArray(props.columns) ? props.columns : [])
+const tableColumns = shallowRef<EndgeTanStackTableColumn[]>(Array.isArray(props.columns) ? props.columns : [])
+watch(
+  () => props.columns,
+  (next) => {
+    const normalized = Array.isArray(next) ? next : []
+    if (!areTableColumnsStructurallyEqual(tableColumns.value, normalized)) {
+      tableColumns.value = normalized
+    }
+  },
+  { flush: 'sync' },
+)
 const defaultSortItems = computed<ComponentSFCTableSortStateItem[]>(() => Array.isArray(props.defaultSort) ? props.defaultSort : [])
 const defaultPinItems = computed<ComponentSFCTableColumnPinStateItem[]>(() => Array.isArray(props.defaultPin) ? props.defaultPin : [])
 const defaultHiddenKeys = computed<string[]>(() => Array.isArray(props.defaultHidden) ? props.defaultHidden : [])
@@ -148,6 +161,7 @@ const resolvedColumnOrder = computed<ColumnOrderState>(() => showSelectionContro
   ? [SELECTION_COLUMN_ID, ...columnOrder.value.filter(key => key !== SELECTION_COLUMN_ID)]
   : columnOrder.value.filter(key => key !== SELECTION_COLUMN_ID))
 let columnSizeTimer: ReturnType<typeof setTimeout> | null = null
+let pendingColumnSizePersist = false
 const columnDefinitions = computed<ColumnDef<Record<string, unknown>>[]>(() => [
   ...(showSelectionControl.value
     ? [{
@@ -177,7 +191,7 @@ const columnDefinitions = computed<ColumnDef<Record<string, unknown>>[]>(() => [
     sortingFn: (
       left: Row<Record<string, unknown>>,
       right: Row<Record<string, unknown>>,
-    ) => compareRows(left.original, right.original, column),
+    ) => compareTableRows(left.original, right.original, column),
     cell: ({ row }: { row: Row<Record<string, unknown>> }) => renderTableCell(column, row),
     meta: {
       title: column.title,
@@ -193,6 +207,7 @@ const table = useVueTable({
   getCoreRowModel: getCoreRowModel(),
   getSortedRowModel: getSortedRowModel(),
   getPaginationRowModel: getPaginationRowModel(),
+  get manualSorting() { return props.manualSorting },
   enableMultiSort: props.sortMode === 'multiple',
   enableSortingRemoval: props.sortMode !== 'fixed',
   isMultiSortEvent: () => props.sortMode === 'multiple',
@@ -374,7 +389,7 @@ const unregisterBoundary = boundaryRegistry?.register(props.boundaryId, {
 })
 
 watch(
-  () => [props.source, props.renderVersion, props.rowsRevision] as const,
+  () => [props.source, props.rowsRevision] as const,
   async ([source]) => {
     const anchor = captureScrollAnchor()
     baseRows.value = copyRows(source)
@@ -433,6 +448,11 @@ onBeforeUnmount(() => {
   props.menuContext?.host?.releaseComputationResources(props.menuContext.consumerScope)
   if (columnSizeTimer) {
     clearTimeout(columnSizeTimer)
+    columnSizeTimer = null
+  }
+  if (pendingColumnSizePersist) {
+    pendingColumnSizePersist = false
+    persistTableState('size', columnSizing.value)
   }
   unregisterBoundary?.()
   closeEndgeContextMenu(props.boundaryId)
@@ -631,28 +651,47 @@ function renderTableCell(
   )
 }
 
+function RenderTableCell(cellProps: {
+  cell: Cell<Record<string, unknown>, unknown>
+  renderVersion: number
+  renderCell: EndgeTanStackTableProps['renderCell']
+  styledRow: Record<string, unknown>
+  rowIndex: number
+}) {
+  void cellProps.renderVersion
+  void cellProps.renderCell
+  void cellProps.styledRow
+  void cellProps.rowIndex
+  const render = cellProps.cell.column.columnDef.cell
+  return typeof render === 'function'
+    ? render(cellProps.cell.getContext())
+    : render
+}
+
 function updatePagination(updater: Updater<PaginationState>): void {
   const previous = pagination.value
   const next = resolveUpdater(updater, pagination.value)
   const pageSize = normalizePositiveInteger(next.pageSize, props.pageSize)
   const maxPageIndex = Math.max(0, Math.ceil(totalRowCount.value / pageSize) - 1)
-  pagination.value = {
+  const clamped = {
     pageIndex: Math.min(Math.max(0, Math.floor(next.pageIndex)), maxPageIndex),
     pageSize,
   }
-  persistTableState('pagination', pagination.value)
-  if (previous.pageIndex !== pagination.value.pageIndex || previous.pageSize !== pagination.value.pageSize) {
-    if (scrollRoot.value) {
-      scrollRoot.value.scrollTop = 0
-    }
-    scheduleViewport('data')
-    emitTableEvent('pageChanged', {
-      tableId: effectiveTableId(),
-      pageIndex: pagination.value.pageIndex,
-      pageSize: pagination.value.pageSize,
-      pageCount: pageCount.value,
-    })
+  if (previous.pageIndex === clamped.pageIndex && previous.pageSize === clamped.pageSize) {
+    return
   }
+  pagination.value = clamped
+  persistTableState('pagination', pagination.value)
+  if (scrollRoot.value) {
+    scrollRoot.value.scrollTop = 0
+  }
+  scheduleViewport('data')
+  emitTableEvent('pageChanged', {
+    tableId: effectiveTableId(),
+    pageIndex: pagination.value.pageIndex,
+    pageSize: pagination.value.pageSize,
+    pageCount: pageCount.value,
+  })
 }
 
 function setPageSize(event: Event): void {
@@ -749,13 +788,15 @@ function updateColumnSizing(updater: Updater<ColumnSizingState>): void {
     return
   }
   columnSizing.value = next
-  persistTableState('size', next)
+  pendingColumnSizePersist = true
   const changedColumnKey = Object.keys(next).find(key => next[key] !== previous[key]) ?? null
   if (columnSizeTimer) {
     clearTimeout(columnSizeTimer)
   }
   columnSizeTimer = setTimeout(() => {
     columnSizeTimer = null
+    pendingColumnSizePersist = false
+    persistTableState('size', columnSizing.value)
     emitTableEvent('columnSizeChanged', {
       tableId: effectiveTableId(),
       sizes: { ...columnSizing.value },
@@ -994,10 +1035,24 @@ function createColumnActionContext(
 }
 
 async function applyRuntimePatch(patch: RuntimeBoundaryPatch): Promise<boolean> {
-  if (patch.kind !== 'collection-projection-update') {
+  if (patch.boundaryId !== props.boundaryId) {
     return false
   }
-  if (patch.boundaryId !== props.boundaryId) {
+  if (patch.kind === 'collection-projection-batch') {
+    if (!Array.isArray(patch.items) || patch.items.length === 0) {
+      return false
+    }
+    const anchor = captureScrollAnchor()
+    baseRows.value = applyRowSnapshots(baseRows.value, patch.items, props.rowKey)
+    await nextTick()
+    clampPagination()
+    reconcileSelection()
+    reconcileCellSelection()
+    restoreScrollAnchor(anchor)
+    scheduleViewport('data')
+    return true
+  }
+  if (patch.kind !== 'collection-projection-update') {
     return false
   }
   const next = copyRows(baseRows.value)
@@ -1011,6 +1066,7 @@ async function applyRuntimePatch(patch: RuntimeBoundaryPatch): Promise<boolean> 
   next[rowIndex] = { ...patch.itemSnapshot }
   baseRows.value = next
   await nextTick()
+  reconcileCellSelection()
   scheduleViewport('data')
   return true
 }
@@ -1486,59 +1542,103 @@ function getSortIndex(columnId: string): number | null {
   return index < 0 ? null : index + 1
 }
 
-function compareRows(left: Record<string, unknown>, right: Record<string, unknown>, column: EndgeTanStackTableColumn): number {
-  if (!column.sort) {
-    return 0
+function areTableColumnsStructurallyEqual(
+  left: readonly EndgeTanStackTableColumn[],
+  right: readonly EndgeTanStackTableColumn[],
+): boolean {
+  if (left === right) {
+    return true
   }
-  for (const path of column.sort.paths) {
-    const result = compareValues(readPath(left, path), readPath(right, path), column.sort.comparator)
-    if (result !== 0) {
-      return result
+  if (left.length !== right.length) {
+    return false
+  }
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!
+    const b = right[index]!
+    if (
+      a.index !== b.index
+      || a.key !== b.key
+      || a.title !== b.title
+      || a.width !== b.width
+      || a.minWidth !== b.minWidth
+      || a.maxWidth !== b.maxWidth
+      || a.pinnable !== b.pinnable
+      || a.alignment.horizontal !== b.alignment.horizontal
+      || a.alignment.vertical !== b.alignment.vertical
+      || a.cellNode !== b.cellNode
+      || a.cellMenu !== b.cellMenu
+      || a.cellNodes.length !== b.cellNodes.length
+      || a.cellNodes.some((node, nodeIndex) => node !== b.cellNodes[nodeIndex])
+      || !areColumnSortsEqual(a.sort, b.sort)
+      || !areShallowRecordsEqual(a.metadata, b.metadata)
+      || !areHeaderAttrsEqual(a.styleSurfaces.headerCell.attrs, b.styleSurfaces.headerCell.attrs)
+      || !areHeaderAttrsEqual(a.styleSurfaces.headerContent.attrs, b.styleSurfaces.headerContent.attrs)
+    ) {
+      return false
     }
   }
-  return 0
+  return true
 }
 
-function compareValues(left: unknown, right: unknown, comparator: string): number {
-  const leftEmpty = left == null || left === ''
-  const rightEmpty = right == null || right === ''
-  if (leftEmpty || rightEmpty) {
-    return leftEmpty === rightEmpty ? 0 : leftEmpty ? 1 : -1
+function areColumnSortsEqual(
+  left: EndgeTanStackTableColumn['sort'],
+  right: EndgeTanStackTableColumn['sort'],
+): boolean {
+  if (left === right) {
+    return true
   }
-  if (comparator === 'number') {
-    return compareNumber(left, right)
+  if (!left || !right) {
+    return false
   }
-  if (comparator === 'date') {
-    return compareNumber(Date.parse(String(left)), Date.parse(String(right)))
-  }
-  if (comparator === 'time') {
-    return compareNumber(parseTime(left), parseTime(right))
-  }
-  if (comparator === 'boolean') {
-    return Number(Boolean(left)) - Number(Boolean(right))
-  }
-  return new Intl.Collator(undefined, { numeric: comparator !== 'text', sensitivity: 'base' })
-    .compare(String(left), String(right))
+  return left.sortable === right.sortable
+    && left.comparator === right.comparator
+    && left.paths.length === right.paths.length
+    && left.paths.every((path, index) => path === right.paths[index])
 }
 
-function compareNumber(left: unknown, right: unknown): number {
-  const a = Number(left)
-  const b = Number(right)
-  if (!Number.isFinite(a) || !Number.isFinite(b)) {
-    return String(left).localeCompare(String(right), undefined, { numeric: true })
+function areShallowRecordsEqual(
+  left: Readonly<Record<string, unknown>> | undefined,
+  right: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (left === right) {
+    return true
   }
-  return a - b
+  if (!left || !right) {
+    return Object.keys(left ?? {}).length === 0 && Object.keys(right ?? {}).length === 0
+  }
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) {
+    return false
+  }
+  return leftKeys.every(key => Object.is(left[key], right[key]))
 }
 
-function parseTime(value: unknown): number {
-  const match = String(value ?? '').match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
-  return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3] ?? 0) : Number.NaN
-}
-
-function readPath(row: Record<string, unknown>, path: string): unknown {
-  return path.split('.').filter(Boolean).reduce<unknown>((value, segment) => {
-    return value && typeof value === 'object' ? (value as Record<string, unknown>)[segment] : undefined
-  }, row)
+function areHeaderAttrsEqual(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+): boolean {
+  if (left === right) {
+    return true
+  }
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) {
+    return false
+  }
+  for (const key of leftKeys) {
+    const a = left[key]
+    const b = right[key]
+    if (Array.isArray(a) && Array.isArray(b)) {
+      if (a.length !== b.length || a.some((item, index) => item !== b[index])) {
+        return false
+      }
+    }
+    else if (!Object.is(a, b)) {
+      return false
+    }
+  }
+  return true
 }
 
 function toTanStackPinning(value: ComponentSFCTableColumnPinStateItem[]): ColumnPinningState {
@@ -1793,7 +1893,14 @@ function menuItem(id: string, label: string) {
                 @click.stop
                 @change="handleSelectionControlChange(virtualRow.row, $event)"
               >
-              <FlexRender v-else :render="cell.column.columnDef.cell" :props="cell.getContext()" />
+              <RenderTableCell
+                v-else
+                :cell="cell"
+                :render-version="renderVersion"
+                :render-cell="renderCell"
+                :styled-row="virtualRow.styledRow"
+                :row-index="virtualRow.rowIndex"
+              />
             </td>
           </tr>
           <tr v-if="tableRows.length === 0">

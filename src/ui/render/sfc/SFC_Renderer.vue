@@ -103,6 +103,7 @@ const RenderRoot = defineComponent({
       }
 
       const renderContext = context.value
+      renderContext.artifactCache = new WeakMap()
       renderContext.inspectionParentId = renderContext.inspection
         ? registerSFCInspectionRoot(renderContext)
         : null

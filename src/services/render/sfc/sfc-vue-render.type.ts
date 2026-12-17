@@ -1,16 +1,19 @@
 import type {
   ComponentSFCEventBoundary,
+  ComponentSFCProgramPayload,
   ComponentSFCRenderPort,
   ComponentSFCRequiredPortBinding,
   EndgeRuntimeContextSnapshot,
   EndgeStyleMatchNode,
   EndgeStyleSheetArtifact,
+  ProgramArtifact,
   ProgramMetadata,
   RComponentSFC_IR,
   RComponentSFC_IR_ElementNode,
   RComponentSFC_IR_Node,
   RComponentSFC_IR_Tag,
   RComponentSFC_IR_Value,
+  RuntimeArtifactReader,
   RuntimeBoundaryPatch,
   RuntimeHostInputSource,
   RuntimeHostLocalInputSource,
@@ -48,6 +51,14 @@ export type SFCVueRenderBinding
     kind: 'prop'
     path: string
   }
+
+// Кеш compiled Component SFC artifacts на один render pass, привязанный к конкретному reader.
+export interface SFCVueArtifactCacheBucket {
+  revision: number
+  entries: Map<string, ProgramArtifact<ComponentSFCProgramPayload> | null>
+}
+
+export type SFCVueArtifactCache = WeakMap<RuntimeArtifactReader, SFCVueArtifactCacheBucket>
 
 // Контекст текущего SFC render pass.
 export interface SFCVueRenderContext {
@@ -88,6 +99,8 @@ export interface SFCVueRenderContext {
   metadata: ProgramMetadata | null
   // Singleton-manager overlay уровня Shell; null в изолированных тестах renderer.
   tooltipManager?: EndgeVueTooltipManager | null
+  // Per-render-pass кеш getArtifact('component-sfc', id) для вложенных Component.
+  artifactCache?: SFCVueArtifactCache
 }
 
 // Контракт контроллера структурного runtime-состояния для render-адаптеров Vue.

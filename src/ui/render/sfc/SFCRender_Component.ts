@@ -1,5 +1,5 @@
-import type { ComponentSFCProgramPayload } from '@endge/core'
-import type { SFCVueRenderContext, SFCVueRenderFunction } from '@/services/render/sfc/sfc-vue-render.type'
+import type { ComponentSFCProgramPayload, ProgramArtifact, RuntimeArtifactReader } from '@endge/core'
+import type { SFCVueArtifactCache, SFCVueRenderContext, SFCVueRenderFunction } from '@/services/render/sfc/sfc-vue-render.type'
 import { Endge } from '@endge/core'
 
 import { cloneVNode, isVNode } from 'vue'
@@ -28,7 +28,7 @@ export const SFCRender_Component: SFCVueRenderFunction = SFCRender_Base((input) 
   }
 
   const artifacts = input.context.host?.getArtifactReader() ?? Endge.program
-  const artifact = artifacts.getArtifact<ComponentSFCProgramPayload>('component-sfc', identity)
+  const artifact = resolveComponentArtifact(artifacts, identity, input.context.artifactCache)
   if (!artifact?.payload.ir || !artifact.capabilities.includes('renderable')) {
     return renderComponentError(input, `component:${identity}`)
   }
@@ -101,6 +101,47 @@ export const SFCRender_Component: SFCVueRenderFunction = SFCRender_Base((input) 
       : { display: 'contents' },
   }, children)
 })
+
+let endgeProgramRevision = 0
+let subscribedProgramRevision = false
+
+function ensureProgramRevisionSubscription(): void {
+  if (subscribedProgramRevision) {
+    return
+  }
+  subscribedProgramRevision = true
+  Endge.program.subscribe(() => {
+    endgeProgramRevision += 1
+  })
+}
+
+function resolveComponentArtifact(
+  artifacts: RuntimeArtifactReader,
+  identity: string,
+  cache: SFCVueArtifactCache | undefined,
+): ProgramArtifact<ComponentSFCProgramPayload> | null {
+  if (!cache) {
+    return artifacts.getArtifact<ComponentSFCProgramPayload>('component-sfc', identity)
+  }
+  const currentRevision = artifacts === Endge.program
+    ? (ensureProgramRevisionSubscription(), endgeProgramRevision)
+    : 0
+  let bucket = cache.get(artifacts)
+  if (!bucket) {
+    bucket = { revision: currentRevision, entries: new Map() }
+    cache.set(artifacts, bucket)
+  }
+  else if (bucket.revision !== currentRevision) {
+    bucket.revision = currentRevision
+    bucket.entries.clear()
+  }
+  if (bucket.entries.has(identity)) {
+    return bucket.entries.get(identity) ?? null
+  }
+  const artifact = artifacts.getArtifact<ComponentSFCProgramPayload>('component-sfc', identity)
+  bucket.entries.set(identity, artifact)
+  return artifact
+}
 
 function createChildProps(props: Record<string, unknown>): Record<string, unknown> {
   const childProps = { ...props }

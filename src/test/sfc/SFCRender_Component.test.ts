@@ -20,7 +20,7 @@ import { h, isVNode } from 'vue'
 import { NativeVueSFCAdapter } from '@/services/render/sfc/native-vue-sfc-adapter'
 import { renderEditableBoundaryContent } from '@/test/setup'
 import { createSFCVueRenderContext } from '@/ui/render/sfc/SFCRender_Context'
-import { renderSFCNode } from '@/ui/render/sfc/SFCRender_Node'
+import { renderSFCNode, renderSFCNodes } from '@/ui/render/sfc/SFCRender_Node'
 
 describe('проверка Render компонента SFC', () => {
   beforeAll(() => {
@@ -279,6 +279,52 @@ const state = ports.require.state({ value: props.value })
     })
     await vi.waitFor(() => expect(received).toEqual([{ value: 'STOP', previousValue: 'RUN' }]))
     host.destroy()
+  })
+
+  it('кеширует getArtifact вложенного компонента в рамках одного render pass и обновляет при новом проходе или обновлении Program', () => {
+    Endge.program.beginCompile('test')
+    Endge.program.addArtifact(createArtifact('cell-tail', `<script setup lang="ts">
+defineProps<{ label: string }>()
+</script>
+<template><Text>v1:{{ label }}</Text></template>`))
+
+    const parent = compileComponentSFC(`<script setup lang="ts">
+defineProps<{ items: Array<{ id: string, label: string }> }>()
+</script>
+<template>
+  <Box v-for="item in items" :key="item.id">
+    <Component is="cell-tail" :label="item.label" />
+  </Box>
+</template>`)
+
+    const spy = vi.spyOn(Endge.program, 'getArtifact')
+    const items = Array.from({ length: 25 }, (_, index) => ({ id: String(index), label: `F-${index}` }))
+
+    const firstContext = createSFCVueRenderContext({ items }, 0, null, parent.ir)
+    const firstRendered = renderSFCNodes(h, parent.ir!.template.roots, firstContext)
+    const firstFragment = firstRendered[0]
+    expect(isVNode(firstFragment) && Array.isArray(firstFragment.children)).toBe(true)
+    expect(isVNode(firstFragment) && Array.isArray(firstFragment.children) ? firstFragment.children : []).toHaveLength(25)
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    // При обновлении артефакта в Endge.program (например, live-edit в Configurator)
+    // даже при повторном вызове с тем же контекстом артефакт перечитывается.
+    Endge.program.addArtifact(createArtifact('cell-tail', `<script setup lang="ts">
+defineProps<{ label: string }>()
+</script>
+<template><Text>v2:{{ label }}</Text></template>`))
+
+    const afterProgramUpdate = renderSFCNodes(h, parent.ir!.template.roots, firstContext)
+    const updatedFragment = afterProgramUpdate[0]
+    expect(isVNode(updatedFragment) && Array.isArray(updatedFragment.children) ? updatedFragment.children : []).toHaveLength(25)
+    expect(JSON.stringify(updatedFragment)).toContain('v2:')
+    expect(spy).toHaveBeenCalledTimes(2)
+
+    // Новый render pass (новый root context) также заново запрашивает артефакт ровно один раз.
+    const secondContext = createSFCVueRenderContext({ items }, 1, null, parent.ir)
+    renderSFCNodes(h, parent.ir!.template.roots, secondContext)
+    expect(spy).toHaveBeenCalledTimes(3)
+    spy.mockRestore()
   })
 })
 
