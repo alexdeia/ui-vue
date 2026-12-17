@@ -44,15 +44,6 @@ export const SFCRender_Table: SFCVueRenderFunction = SFCRender_Base((input) => {
   const pinMode = normalizeComponentSFCTableColumnPinMode(
     input.props['column-pin'] ?? input.props.columnPin ?? pinDescriptor.mode,
   )
-  const columns = collectTableColumns(
-    input.node,
-    input.context,
-    sortDescriptor,
-    pinDescriptor,
-    pinMode,
-    cellAlignment,
-    styleContract,
-  )
   const tableId = normalizeText(input.props.id ?? input.props.tableId ?? input.attrs.id, '')
   const tableContext = extendSFCVueRenderContext(
     input.context,
@@ -65,6 +56,15 @@ export const SFCRender_Table: SFCVueRenderFunction = SFCRender_Base((input) => {
     },
     input.context.iteration,
     `${input.context.consumerScope}/table:${input.node.id}`,
+  )
+  const { columns, declaredColumnKeys } = collectTableColumns(
+    input.node,
+    tableContext,
+    sortDescriptor,
+    pinDescriptor,
+    pinMode,
+    cellAlignment,
+    styleContract,
   )
 
   return input.h('div', {
@@ -93,6 +93,7 @@ export const SFCRender_Table: SFCVueRenderFunction = SFCRender_Base((input) => {
       cellSelectionMode: normalizeCellSelectionMode(input.props['cell-selection-mode'] ?? input.props.cellSelectionMode),
       runtimeState: input.context.runtimeState,
       columns,
+      declaredColumnKeys,
       source: rows,
       rowsRevision: Number(input.props['rows-revision'] ?? input.props.rowsRevision ?? 0),
       preserveScrollAnchor: (input.props['preserve-scroll-anchor'] ?? input.props.preserveScrollAnchor) === true,
@@ -187,13 +188,17 @@ function collectTableColumns(
   pinMode: ReturnType<typeof normalizeComponentSFCTableColumnPinMode>,
   defaultAlignment: ReturnType<typeof normalizeSFCTableCellAlignment>,
   styleContract: ReturnType<typeof createSFCTableStyleContract>,
-): EndgeTanStackTableColumn[] {
+): { columns: EndgeTanStackTableColumn[], declaredColumnKeys: string[] } {
   const nodes = tableNode.children.filter(isElementNode).filter(node => node.tag === 'Column')
-  const styleSurfaces = createSFCTableColumnStyleSurfaces(styleContract, nodes.length)
+  const declared = nodes.map((node, sourceIndex) => ({
+    node,
+    key: normalizeColumnKey(node, context, evaluateSFCValue(node.props.key, context), `column_${sourceIndex}`),
+  }))
+  const active = declared.filter(({ node }) => !node.directives.if || Boolean(evaluateSFCValue(node.directives.if, context)))
+  const styleSurfaces = createSFCTableColumnStyleSurfaces(styleContract, active.length)
 
-  return nodes.map((node, index) => {
+  const columns = active.map(({ node, key }, index): EndgeTanStackTableColumn => {
     const props = evaluateSFCProps(node.props, context)
-    const key = normalizeColumnKey(node, context, props.key, `column_${index}`)
     const sort = sortDescriptor.columns.find(column => column.key === key) ?? null
     const pin = pinDescriptor.columns.find(column => column.key === key) ?? null
     const width = normalizeOptionalNumber(props.width ?? props.size)
@@ -223,6 +228,7 @@ function collectTableColumns(
       styleSurfaces: styleSurfaces[index]!,
     }
   })
+  return { columns, declaredColumnKeys: declared.map(column => column.key) }
 }
 
 function resolveCellNodes(columnNode: RComponentSFC_IR_ElementNode): RComponentSFC_IR_Node[] {

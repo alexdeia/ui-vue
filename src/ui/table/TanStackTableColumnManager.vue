@@ -24,7 +24,7 @@ const leafColumns = computed(() => props.table.getAllLeafColumns().filter(column
 const hideableColumns = computed(() => leafColumns.value.filter(column => column.getCanHide()))
 
 watch(
-  () => props.table.getState().columnOrder,
+  () => [props.table.getState().columnOrder, leafColumns.value.map(column => column.id)],
   () => syncOrder(),
   { deep: true, immediate: true },
 )

@@ -61,6 +61,7 @@ export interface EndgeTanStackTableProps extends TableViewportOptions {
   cellSelectionMode?: TableCellSelectionMode
   runtimeState: SFCVueRuntimeStateController | null
   columns: EndgeTanStackTableColumn[]
+  declaredColumnKeys?: string[]
   source: Record<string, unknown>[]
   styleContract: SFCTableStyleContract
   rowKey: string

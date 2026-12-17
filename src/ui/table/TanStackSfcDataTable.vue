@@ -102,6 +102,9 @@ const props = withDefaults(defineProps<EndgeTanStackTableProps>(), {
 })
 const SELECTION_COLUMN_ID = '__endge_selection__'
 const tableColumns = computed<EndgeTanStackTableColumn[]>(() => Array.isArray(props.columns) ? props.columns : [])
+const declaredColumnKeys = computed(() => props.declaredColumnKeys ?? tableColumns.value.map(column => column.key))
+const activeColumnKeys = computed(() => new Set(tableColumns.value.map(column => column.key)))
+const activeColumnSignature = computed(() => JSON.stringify([...activeColumnKeys.value]))
 const defaultSortItems = computed<ComponentSFCTableSortStateItem[]>(() => Array.isArray(props.defaultSort) ? props.defaultSort : [])
 const defaultPinItems = computed<ComponentSFCTableColumnPinStateItem[]>(() => Array.isArray(props.defaultPin) ? props.defaultPin : [])
 const defaultHiddenKeys = computed<string[]>(() => Array.isArray(props.defaultHidden) ? props.defaultHidden : [])
@@ -133,8 +136,14 @@ const tableStateKey = computed(() => props.tableStateScope
   ? `table:${JSON.stringify([props.tableStateScope, props.tableId || props.nodeId || props.boundaryId])}`
   : legacyTableStateKey.value)
 const sorting = ref<SortingState>(readInitialSorting())
+const activeSorting = computed(() => {
+  const sortable = new Set(tableColumns.value.filter(column => column.sort?.sortable).map(column => column.key))
+  return sorting.value.every(item => sortable.has(item.id))
+    ? sorting.value
+    : sorting.value.filter(item => sortable.has(item.id))
+})
 const columnPinning = ref<ColumnPinningState>(readInitialPinning())
-const columnOrder = ref<ColumnOrderState>(readTableArrayState('order', tableColumns.value.map(column => column.key)))
+const columnOrder = ref<ColumnOrderState>(readTableArrayState('order', declaredColumnKeys.value))
 const columnVisibility = ref<VisibilityState>(readInitialVisibility())
 const columnSizing = ref<ColumnSizingState>(readTableRecordState('size', {}))
 const pagination = ref<PaginationState>(readInitialPagination())
@@ -201,7 +210,7 @@ const table = useVueTable({
   isMultiSortEvent: () => props.sortMode === 'multiple',
   columnResizeMode: 'onChange',
   state: {
-    get sorting() { return sorting.value },
+    get sorting() { return activeSorting.value },
     get columnPinning() { return columnPinning.value },
     get columnOrder() { return resolvedColumnOrder.value },
     get columnVisibility() { return columnVisibility.value },
@@ -377,13 +386,17 @@ const unregisterBoundary = boundaryRegistry?.register(props.boundaryId, {
 })
 
 watch(
-  () => [props.source, props.renderVersion, props.rowsRevision] as const,
-  async ([source]) => {
+  () => [props.source, props.renderVersion, props.rowsRevision, activeColumnSignature.value] as const,
+  async ([source, , revision, columns], [previousSource, , previousRevision, previousColumns]) => {
+    const onlyColumnsChanged = columns !== previousColumns
+      && revision === previousRevision
+      && source.length === previousSource.length
+      && source.every((row, index) => row === previousSource[index])
     const anchor = captureScrollAnchor()
     baseRows.value = copyRows(source)
     await nextTick()
     clampPagination()
-    if (scrollRoot.value && (props.paging === 'pages' || !props.preserveScrollAnchor)) {
+    if (!onlyColumnsChanged && scrollRoot.value && (props.paging === 'pages' || !props.preserveScrollAnchor)) {
       scrollRoot.value.scrollTop = 0
     }
     reconcileSelection()
@@ -393,9 +406,13 @@ watch(
   },
 )
 watch(
-  () => tableColumns.value.map(column => column.key).join('|'),
+  () => JSON.stringify(declaredColumnKeys.value),
+  reconcileColumnState,
+)
+watch(
+  activeColumnSignature,
   () => {
-    reconcileColumnState()
+    closeEndgeContextMenu(props.boundaryId)
     reconcileCellSelection()
   },
 )
@@ -687,7 +704,7 @@ function updateSorting(updater: Updater<SortingState>): void {
   if (props.sortMode === 'disabled' || props.sortMode === 'fixed') {
     return
   }
-  const next = resolveUpdater(updater, sorting.value)
+  const next = resolveUpdater(updater, activeSorting.value)
   setSorting(props.sortMode === 'single' ? next.slice(0, 1) : next)
 }
 
@@ -722,6 +739,13 @@ function updatePinning(updater: Updater<ColumnPinningState>): void {
 function updateColumnOrder(updater: Updater<ColumnOrderState>): void {
   const next = resolveUpdater(updater, resolvedColumnOrder.value)
     .filter(key => key !== SELECTION_COLUMN_ID)
+  // The column manager only reorders active columns. Keep the saved slots of
+  // columns that can reappear when their condition changes.
+  for (const [index, key] of columnOrder.value.entries()) {
+    if (!activeColumnKeys.value.has(key) && !next.includes(key)) {
+      next.splice(index, 0, key)
+    }
+  }
   if (JSON.stringify(next) === JSON.stringify(columnOrder.value)) {
     return
   }
@@ -776,7 +800,12 @@ function resolveUpdater<T>(updater: Updater<T>, current: T): T {
 function readInitialSorting(): SortingState {
   const fallback = props.sortMode === 'disabled' ? [] : defaultSortItems.value
   const persisted = readTableArrayState<ComponentSFCTableSortStateItem>('sort', fallback)
-  const allowed = new Set(tableColumns.value.filter(column => column.sort?.sortable).map(column => column.key))
+  const allowed = new Set(declaredColumnKeys.value)
+  for (const column of tableColumns.value) {
+    if (!column.sort?.sortable) {
+      allowed.delete(column.key)
+    }
+  }
   const normalized = persisted
     .filter(isTableSortStateItem)
     .filter(item => allowed.has(item.key))
@@ -797,7 +826,7 @@ function readInitialPinning(): ColumnPinningState {
 function readInitialVisibility(): VisibilityState {
   const fallback = Object.fromEntries(defaultHiddenKeys.value.map(key => [key, false]))
   const stored = readTableRecordState<VisibilityState>('visibility', fallback)
-  const known = new Set(tableColumns.value.map(column => column.key))
+  const known = new Set(declaredColumnKeys.value)
 
   return Object.fromEntries(
     Object.entries(stored).filter(([key, visible]) => known.has(key) && typeof visible === 'boolean'),
@@ -836,7 +865,7 @@ function persistTableState<T>(section: string, value: T): void {
 }
 
 function reconcileColumnState(): void {
-  const keys = tableColumns.value.map(column => column.key)
+  const keys = declaredColumnKeys.value
   columnOrder.value = [
     ...columnOrder.value.filter(key => keys.includes(key)),
     ...keys.filter(key => !columnOrder.value.includes(key)),
@@ -859,10 +888,10 @@ function setColumnSort(columnKey: string, direction: TableSortDirection): void {
     setSorting([next])
     return
   }
-  const existing = sorting.value.findIndex(item => item.id === columnKey)
+  const existing = activeSorting.value.findIndex(item => item.id === columnKey)
   setSorting(existing < 0
-    ? [...sorting.value, next]
-    : sorting.value.map(item => item.id === columnKey ? next : item))
+    ? [...activeSorting.value, next]
+    : activeSorting.value.map(item => item.id === columnKey ? next : item))
 }
 
 function openColumnMenu(
@@ -973,7 +1002,7 @@ function createColumnActionContext(
   column: Column<Record<string, unknown>>,
   descriptor: EndgeTanStackTableColumn,
 ): TableColumnActionContext {
-  const sortIndex = sorting.value.findIndex(item => item.id === column.id)
+  const sortIndex = activeSorting.value.findIndex(item => item.id === column.id)
   const defaultPin = defaultPinItems.value.find(item => item.key === column.id)?.side ?? 'none'
   return {
     surface: 'table-column-header',
@@ -993,10 +1022,10 @@ function createColumnActionContext(
     sortMode: props.sortMode,
     sortState: {
       active: sortIndex >= 0,
-      direction: sortIndex >= 0 ? (sorting.value[sortIndex]?.desc ? 'desc' : 'asc') : undefined,
+      direction: sortIndex >= 0 ? (activeSorting.value[sortIndex]?.desc ? 'desc' : 'asc') : undefined,
       index: sortIndex >= 0 ? sortIndex : undefined,
     },
-    activeSortCount: sorting.value.length,
+    activeSortCount: activeSorting.value.length,
   }
 }
 
@@ -1489,7 +1518,7 @@ function reconcileCellSelection(): void {
 }
 
 function getSortIndex(columnId: string): number | null {
-  const index = sorting.value.findIndex(item => item.id === columnId)
+  const index = activeSorting.value.findIndex(item => item.id === columnId)
   return index < 0 ? null : index + 1
 }
 
